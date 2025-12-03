@@ -35,62 +35,95 @@ export function useSpeechSynthesis(): UseSpeechSynthesisReturn {
       return;
     }
 
+    let retryCount = 0;
+    const maxRetries = 10;
+    const retryDelay = 500; // 500ms between retries
+
     const loadVoices = () => {
-      const availableVoices = window.speechSynthesis.getVoices();
-      console.log("Available voices:", availableVoices);
-      
-      // Prefer high-quality voices that support both English and Tamil
-      const preferredVoices = availableVoices.filter(voice => {
-        // Include both English and Tamil voices
-        const isEnglish = voice.lang.startsWith("en");
-        const isTamil = voice.lang.startsWith("ta");
-        const isHighQuality = 
-          voice.name.includes("Google") || 
-          voice.name.includes("Microsoft") ||
-          voice.name.includes("Zira") ||
-          voice.name.includes("David") ||
-          voice.name.includes("Ravi") ||
-          voice.name.includes("Prabhat");
+      try {
+        const availableVoices = window.speechSynthesis.getVoices();
         
-        return (isEnglish || isTamil) && isHighQuality;
-      });
-      
-      // If no preferred voices found, fall back to all available voices
-      const voicesToUse = preferredVoices.length > 0 ? preferredVoices : availableVoices;
-      setVoices(voicesToUse);
-      
-      // Try to find the best available voice (prioritize Google's Tamil voice if available)
-      const findVoice = (patterns: string[]) => 
-        voicesToUse.find(voice => 
-          patterns.some(pattern => voice.name.includes(pattern))
-        );
-      
-      // Try to find the best voice in this order
-      const bestVoice = 
-        findVoice(["Google தமிழ்", "Microsoft Ravi"]) || // Tamil voices
-        findVoice(["Google UK English Female", "Google US English", "Samantha", "Alex"]) || // English voices
-        findVoice(["Google", "Microsoft", "Samantha", "Alex"]) || // Any Google/Microsoft voice
-        voicesToUse[0]; // Fallback to first available
-      
-      if (bestVoice && !selectedVoice) {
-        console.log("Selected voice:", bestVoice.name, bestVoice.lang);
-        setSelectedVoice(bestVoice);
+        if (availableVoices.length === 0) {
+          if (retryCount < maxRetries) {
+            retryCount++;
+            console.log(`No voices found, retrying (${retryCount}/${maxRetries})...`);
+            setTimeout(loadVoices, retryDelay);
+            return;
+          }
+          console.warn("No voices available after retries");
+          return;
+        }
+
+        console.log("Available voices:", availableVoices);
+        
+        // Prefer high-quality voices that support both English and Tamil
+        const preferredVoices = availableVoices.filter(voice => {
+          // Include both English and Tamil voices
+          const isEnglish = voice.lang.startsWith("en");
+          const isTamil = voice.lang.startsWith("ta");
+          const isHighQuality = 
+            voice.name.includes("Google") || 
+            voice.name.includes("Microsoft") ||
+            voice.name.includes("Zira") ||
+            voice.name.includes("David") ||
+            voice.name.includes("Ravi") ||
+            voice.name.includes("Prabhat") ||
+            voice.default;
+          
+          return (isEnglish || isTamil) && isHighQuality;
+        });
+        
+        // If no preferred voices found, fall back to all available voices
+        const voicesToUse = preferredVoices.length > 0 ? preferredVoices : availableVoices;
+        setVoices(voicesToUse);
+        
+        // Try to find the best available voice
+        const findVoice = (patterns: string[]) => 
+          voicesToUse.find(voice => 
+            patterns.some(pattern => voice.name.includes(pattern))
+          );
+        
+        // Try to find the best voice in this order
+        const bestVoice = 
+          findVoice(["Google தமிழ்", "Microsoft Ravi"]) || // Tamil voices
+          findVoice(["Google UK English Female", "Google US English", "Samantha", "Alex"]) || // English voices
+          findVoice(["Google", "Microsoft", "Samantha", "Alex"]) || // Any Google/Microsoft voice
+          voicesToUse.find(v => v.default) || // Default voice
+          voicesToUse[0]; // Fallback to first available
+        
+        if (bestVoice) {
+          console.log("Selected voice:", bestVoice.name, bestVoice.lang, bestVoice);
+          setSelectedVoice(bestVoice);
+        }
+      } catch (error) {
+        console.error("Error loading voices:", error);
+        if (retryCount < maxRetries) {
+          retryCount++;
+          console.log(`Error loading voices, retrying (${retryCount}/${maxRetries})...`);
+          setTimeout(loadVoices, retryDelay);
+        }
       }
     };
 
-    // Load voices immediately and on change
+    // Initial load
     loadVoices();
     
-    // Chrome loads voices asynchronously
+    // Set up event listener for voice changes
+    const handleVoicesChanged = () => {
+      console.log("Voices changed event received");
+      loadVoices();
+    };
+    
     if (window.speechSynthesis.onvoiceschanged !== undefined) {
-      window.speechSynthesis.onvoiceschanged = loadVoices;
+      window.speechSynthesis.onvoiceschanged = handleVoicesChanged;
     }
 
     // Some browsers need a small delay
-    setTimeout(loadVoices, 100);
+    const initialDelay = setTimeout(loadVoices, 100);
 
     return () => {
-      if (window.speechSynthesis.onvoiceschanged !== undefined) {
+      clearTimeout(initialDelay);
+      if (window.speechSynthesis.onvoiceschanged === handleVoicesChanged) {
         window.speechSynthesis.onvoiceschanged = null;
       }
     };
@@ -120,25 +153,54 @@ export function useSpeechSynthesis(): UseSpeechSynthesisReturn {
     utterance.pitch = 1;
     utterance.volume = 1;
     
-    // If we have a selected voice, use it
-    if (selectedVoice) {
-      utterance.voice = selectedVoice;
-      console.log("Using selected voice:", selectedVoice.name, selectedVoice.lang);
-    } else if (voices.length > 0) {
-      // If no voice is selected but we have voices available, try to pick the best one
-      // Check if text contains Tamil characters
-      const hasTamil = /[\u0B80-\u0BFF]/.test(text);
+    // Always try to get fresh voices list in case it changed
+    const availableVoices = window.speechSynthesis.getVoices();
+    
+    // Function to find the best voice
+    const findBestVoice = (langPrefix: string) => {
+      // First try to find a voice that matches the language
+      let voice = availableVoices.find(v => v.lang.startsWith(langPrefix));
       
-      // Find the most appropriate voice based on content
-      const bestVoice = voices.find(voice => 
-        hasTamil ? voice.lang.startsWith('ta') : voice.lang.startsWith('en')
-      ) || voices[0];
-      
-      if (bestVoice) {
-        utterance.voice = bestVoice;
-        setSelectedVoice(bestVoice);
-        console.log("Auto-selected voice:", bestVoice.name, bestVoice.lang);
+      // If no exact match, try to find any voice that might work
+      if (!voice) {
+        voice = availableVoices.find(v => 
+          v.lang.includes(langPrefix) || 
+          (langPrefix === 'ta' && v.lang.includes('tam')) ||
+          (langPrefix === 'en' && v.lang.includes('eng'))
+        );
       }
+      
+      // If still no match, try to find any voice
+      return voice || availableVoices[0];
+    };
+    
+    // Check if text contains Tamil characters
+    const hasTamil = /[\u0B80-\u0BFF]/.test(text);
+    
+    // If we have a selected voice, verify it's still available
+    let voiceToUse = selectedVoice;
+    if (selectedVoice) {
+      const voiceStillAvailable = availableVoices.some(
+        v => v.voiceURI === selectedVoice.voiceURI
+      );
+      if (!voiceStillAvailable) {
+        voiceToUse = null;
+      }
+    }
+    
+    // If no valid selected voice, find the best one
+    if (!voiceToUse && availableVoices.length > 0) {
+      voiceToUse = findBestVoice(hasTamil ? 'ta' : 'en');
+      if (voiceToUse) {
+        setSelectedVoice(voiceToUse);
+      }
+    }
+    
+    if (voiceToUse) {
+      utterance.voice = voiceToUse;
+      console.log("Using voice:", voiceToUse.name, voiceToUse.lang, voiceToUse);
+    } else {
+      console.warn("No suitable voice found, using default");
     }
 
     utterance.onstart = () => {
